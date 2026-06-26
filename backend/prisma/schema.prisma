@@ -1,0 +1,356 @@
+// EduTrace ERP — Prisma Database Schema
+// ======================================
+// Each model maps to a PostgreSQL table.
+// Prisma generates type-safe client code from this file.
+// Run: npx prisma migrate dev --name init
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── SCHOOLS ─────────────────────────────────────────────────────────────────
+// Multi-tenant: every record belongs to a school.
+// This allows one deployment to serve thousands of schools.
+model School {
+  id           String   @id @default(cuid())
+  name         String
+  emis         String?  @unique  // Education Management Information System number
+  province     String?
+  district     String?
+  address      String?
+  phone        String?
+  email        String?
+  logoUrl      String?
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+
+  // Relations
+  users        User[]
+  students     Student[]
+  teachers     Teacher[]
+  books        Book[]
+  bookCopies   BookCopy[]
+  assets       Asset[]
+  transactions Transaction[]
+  audits       Audit[]
+  invoices     Invoice[]
+  departments  Department[]
+  grades       Grade[]
+
+  @@map("schools")
+}
+
+// ─── USERS & AUTH ────────────────────────────────────────────────────────────
+// Role-based access: each user has a single role per school.
+// Chain of responsibility flows: Admin → HOD → Teacher → Student
+enum UserRole {
+  SUPER_ADMIN    // Platform owner — sees all schools
+  PRINCIPAL
+  DEPUTY_PRINCIPAL
+  ADMINISTRATOR
+  HOD            // Head of Department
+  TEACHER
+  STUDENT
+  PARENT
+}
+
+model User {
+  id           String    @id @default(cuid())
+  schoolId     String
+  email        String    @unique
+  passwordHash String
+  firstName    String
+  lastName     String
+  role         UserRole
+  phone        String?
+  isActive     Boolean   @default(true)
+  lastLoginAt  DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  school       School    @relation(fields: [schoolId], references: [id])
+
+  @@map("users")
+}
+
+// ─── DEPARTMENTS ─────────────────────────────────────────────────────────────
+model Department {
+  id        String    @id @default(cuid())
+  schoolId  String
+  name      String    // e.g. "Mathematics", "Sciences", "Languages"
+  code      String?
+  createdAt DateTime  @default(now())
+
+  school    School    @relation(fields: [schoolId], references: [id])
+  teachers  Teacher[]
+  books     Book[]
+
+  @@map("departments")
+}
+
+// ─── GRADES ──────────────────────────────────────────────────────────────────
+model Grade {
+  id        String    @id @default(cuid())
+  schoolId  String
+  name      String    // e.g. "Grade 8", "Grade 12"
+  year      Int       // Academic year: 2026
+  createdAt DateTime  @default(now())
+
+  school    School    @relation(fields: [schoolId], references: [id])
+  students  Student[]
+  books     Book[]
+
+  @@map("grades")
+}
+
+// ─── STUDENTS ────────────────────────────────────────────────────────────────
+model Student {
+  id             String    @id @default(cuid())
+  schoolId       String
+  gradeId        String?
+  studentNumber  String    @unique  // School-assigned student number
+  cemisNumber    String?   @unique  // National learner number
+  firstName      String
+  lastName       String
+  dateOfBirth    DateTime?
+  gender         String?
+  address        String?
+  parentName     String?
+  parentPhone    String?
+  parentEmail    String?
+  isActive       Boolean   @default(true)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  school         School    @relation(fields: [schoolId], references: [id])
+  grade          Grade?    @relation(fields: [gradeId], references: [id])
+  transactions   Transaction[]
+  invoices       Invoice[]
+
+  @@map("students")
+}
+
+// ─── TEACHERS ────────────────────────────────────────────────────────────────
+model Teacher {
+  id             String    @id @default(cuid())
+  schoolId       String
+  departmentId   String?
+  employeeNumber String?
+  firstName      String
+  lastName       String
+  email          String?
+  phone          String?
+  subjects       String[]  // Array of subject names they teach
+  isActive       Boolean   @default(true)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  school         School    @relation(fields: [schoolId], references: [id])
+  department     Department? @relation(fields: [departmentId], references: [id])
+  transactions   Transaction[]
+  invoices       Invoice[]
+
+  @@map("teachers")
+}
+
+// ─── BOOKS (TITLES) ──────────────────────────────────────────────────────────
+// A Book is a title (e.g. "Platinum Mathematics Grade 10").
+// BookCopy represents each physical copy with its own barcode.
+model Book {
+  id             String    @id @default(cuid())
+  schoolId       String
+  departmentId   String?
+  gradeId        String?
+  isbn           String?
+  title          String
+  author         String?
+  publisher      String?
+  edition        String?
+  subject        String?
+  language       String    @default("English")
+  purchasePrice  Decimal   @default(0) @db.Decimal(10, 2)
+  replacementCost Decimal  @default(0) @db.Decimal(10, 2)
+  totalCopies    Int       @default(0)  // Calculated field — updated on copy add/remove
+  coverImageUrl  String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  school         School    @relation(fields: [schoolId], references: [id])
+  department     Department? @relation(fields: [departmentId], references: [id])
+  grade          Grade?    @relation(fields: [gradeId], references: [id])
+  copies         BookCopy[]
+
+  @@map("books")
+}
+
+// ─── BOOK COPIES ─────────────────────────────────────────────────────────────
+// Each physical book copy has a unique barcode and its own status.
+// This is the record that gets scanned, issued, and returned.
+enum BookCondition {
+  NEW
+  GOOD
+  FAIR
+  POOR
+  DAMAGED
+}
+
+enum BookStatus {
+  AVAILABLE
+  ISSUED
+  DAMAGED
+  LOST
+  RESERVED
+  DISPOSED
+}
+
+model BookCopy {
+  id          String        @id @default(cuid())
+  schoolId    String
+  bookId      String
+  barcode     String        @unique  // Printed on the physical label
+  condition   BookCondition @default(GOOD)
+  status      BookStatus    @default(AVAILABLE)
+  shelfLocation String?
+  notes       String?
+  acquiredAt  DateTime      @default(now())
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  school      School        @relation(fields: [schoolId], references: [id])
+  book        Book          @relation(fields: [bookId], references: [id])
+  transactions Transaction[]
+
+  @@map("book_copies")
+}
+
+// ─── ASSETS ──────────────────────────────────────────────────────────────────
+// Non-book school assets: laptops, projectors, furniture, etc.
+enum AssetStatus {
+  AVAILABLE
+  ISSUED
+  UNDER_REPAIR
+  LOST
+  DISPOSED
+}
+
+model Asset {
+  id             String      @id @default(cuid())
+  schoolId       String
+  barcode        String      @unique
+  name           String      // e.g. "Dell Latitude 5420"
+  category       String      // e.g. "Laptop", "Projector", "Furniture"
+  serialNumber   String?
+  purchasePrice  Decimal?    @db.Decimal(10, 2)
+  replacementCost Decimal?   @db.Decimal(10, 2)
+  purchaseDate   DateTime?
+  condition      String      @default("Good")
+  status         AssetStatus @default(AVAILABLE)
+  location       String?     // Building / classroom
+  notes          String?
+  imageUrl       String?
+  createdAt      DateTime    @default(now())
+  updatedAt      DateTime    @updatedAt
+
+  school         School      @relation(fields: [schoolId], references: [id])
+  transactions   Transaction[]
+
+  @@map("assets")
+}
+
+// ─── TRANSACTIONS ─────────────────────────────────────────────────────────────
+// Every book issue, return, or asset movement is a transaction.
+// This is the core audit trail — nothing gets deleted, only recorded.
+enum TransactionType {
+  ISSUE      // Book/asset given to someone
+  RETURN     // Book/asset returned
+  LOST       // Reported as lost
+  DAMAGED    // Returned as damaged
+  AUDIT      // Scanned during a shelf audit
+  TRANSFER   // Moved between locations
+}
+
+model Transaction {
+  id            String           @id @default(cuid())
+  schoolId      String
+  type          TransactionType
+  bookCopyId    String?
+  assetId       String?
+  studentId     String?
+  teacherId     String?
+  issuedById    String?          // User ID of the admin/teacher who processed this
+  dueDate       DateTime?
+  returnedAt    DateTime?
+  signatureUrl  String?          // URL to stored signature image
+  notes         String?
+  createdAt     DateTime         @default(now())
+
+  school        School           @relation(fields: [schoolId], references: [id])
+  bookCopy      BookCopy?        @relation(fields: [bookCopyId], references: [id])
+  asset         Asset?           @relation(fields: [assetId], references: [id])
+  student       Student?         @relation(fields: [studentId], references: [id])
+  teacher       Teacher?         @relation(fields: [teacherId], references: [id])
+
+  @@map("transactions")
+}
+
+// ─── AUDITS ───────────────────────────────────────────────────────────────────
+// An audit session — administrator walks through shelves scanning every book.
+// Missing books (in DB as Available but not scanned) are automatically flagged.
+enum AuditStatus {
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+model Audit {
+  id          String      @id @default(cuid())
+  schoolId    String
+  name        String      // e.g. "Mid-Year Audit 2026"
+  conductedBy String      // User ID
+  status      AuditStatus @default(IN_PROGRESS)
+  startedAt   DateTime    @default(now())
+  completedAt DateTime?
+  totalScanned Int        @default(0)
+  totalMissing Int        @default(0)
+  notes       String?
+
+  school      School      @relation(fields: [schoolId], references: [id])
+
+  @@map("audits")
+}
+
+// ─── INVOICES ─────────────────────────────────────────────────────────────────
+// Generated when a book is lost or returned damaged.
+// Charged to student or teacher account.
+enum InvoiceStatus {
+  OUTSTANDING
+  PAID
+  WAIVED
+  OVERDUE
+}
+
+model Invoice {
+  id          String        @id @default(cuid())
+  schoolId    String
+  studentId   String?
+  teacherId   String?
+  amount      Decimal       @db.Decimal(10, 2)
+  description String        // e.g. "Lost: Platinum Mathematics Gr10 #BC-00042"
+  status      InvoiceStatus @default(OUTSTANDING)
+  dueDate     DateTime?
+  paidAt      DateTime?
+  pdfUrl      String?       // Generated PDF receipt
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  school      School        @relation(fields: [schoolId], references: [id])
+  student     Student?      @relation(fields: [studentId], references: [id])
+  teacher     Teacher?      @relation(fields: [teacherId], references: [id])
+
+  @@map("invoices")
+}
